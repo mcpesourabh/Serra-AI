@@ -496,14 +496,16 @@ class MainActivity : Activity() {
         renderChat()
         refreshDrawer()
         drawer.visibility = View.GONE
+        val targetSession = sessions.firstOrNull { it.id == id } ?: return
         if (engine != null) {
             worker.execute {
                 try {
                     try { conversation?.close() } catch (_: Exception) {}
+                    conversation = null
                     val c = engine?.createConversation(conversationConfig())
-                    conversation = c
-                    val prompts = activeSession().messages.filter { it.role == "user" }.map { it.text }
+                    val prompts = targetSession.messages.filter { it.role == "user" }.map { it.text }
                     if (c != null) for (p in prompts) runBlocking { c.sendMessageAsync(modelPrompt(p)).collect { } }
+                    if (activeId == id) conversation = c else try { c?.close() } catch (_: Exception) {}
                 } catch (e: Exception) { setStatus("Chat restore error: ${e.message}") }
             }
         }
