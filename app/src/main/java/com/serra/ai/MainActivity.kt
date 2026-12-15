@@ -3,13 +3,16 @@ package com.serra.ai
 import android.app.Activity
 import android.content.Intent
 import android.graphics.Color
+import android.graphics.Typeface
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.view.Gravity
+import android.view.View
 import android.view.ViewGroup
 import android.widget.Button
 import android.widget.EditText
+import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
@@ -22,385 +25,524 @@ import com.google.ai.edge.litertlm.EngineConfig
 import com.google.ai.edge.litertlm.SamplerConfig
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.runBlocking
+import org.json.JSONArray
+import org.json.JSONObject
 import java.io.File
 import java.io.FileOutputStream
+import java.util.UUID
 import java.util.concurrent.Executors
 
 class MainActivity : Activity() {
+    private data class ChatMessage(val role: String, var text: String)
+    private data class ChatSession(
+        val id: String,
+        var title: String,
+        val messages: MutableList<ChatMessage> = mutableListOf()
+    )
+
     private val worker = Executors.newSingleThreadExecutor()
     private val mainHandler = Handler(Looper.getMainLooper())
     private var engine: Engine? = null
     private var conversation: Conversation? = null
+    private val sessions = mutableListOf<ChatSession>()
+    private var activeId: String = ""
+    private var busy = false
 
     private lateinit var status: TextView
     private lateinit var chat: LinearLayout
     private lateinit var scroll: ScrollView
     private lateinit var input: EditText
     private lateinit var sendButton: Button
+    private lateinit var drawer: LinearLayout
+    private lateinit var drawerItems: LinearLayout
+    private lateinit var content: LinearLayout
+    private lateinit var modelButton: Button
 
     companion object {
         private const val PICK_MODEL = 4102
         private const val PREFS = "serra_settings"
         private const val MODEL_PATH = "model_path"
+        private const val CHATS_KEY = "saved_chats_v2"
+        private const val ACTIVE_KEY = "active_chat_id"
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-
         window.statusBarColor = Color.rgb(13, 15, 22)
         window.navigationBarColor = Color.rgb(13, 15, 22)
+        loadSessions()
+        if (sessions.isEmpty()) createSession(false)
+        if (sessions.none { it.id == activeId }) activeId = sessions.first().id
+        buildInterface()
+        renderChat()
+        refreshDrawer()
 
-        val root = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(16), dp(12), dp(16), dp(12))
+        val savedPath = getSharedPreferences(PREFS, MODE_PRIVATE)
+            .getString(MODEL_PATH, null)
+        if (savedPath != null && File(savedPath).isFile) {
+            setStatus("Saved Gemma model mil gaya • Loading...")
+            worker.execute { loadModel(File(savedPath), true) }
+        } else {
+            setStatus("Offline AI • Pehle Gemma 3 1B model select karo")
+            addWelcomeIfEmpty()
+        }
+    }
+
+    private fun buildInterface() {
+        val frame = FrameLayout(this).apply {
             setBackgroundColor(Color.rgb(13, 15, 22))
         }
-
-        val heading = TextView(this).apply {
+        content = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(Color.rgb(13, 15, 22))
+        }
+        val top = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(10), dp(8), dp(10), dp(6))
+        }
+        val menu = textButton("☰", 25) { drawer.visibility = if (drawer.visibility == View.VISIBLE) View.GONE else View.VISIBLE }
+        top.addView(menu, LinearLayout.LayoutParams(dp(48), dp(48)))
+        val brand = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        brand.addView(TextView(this).apply {
             text = "Serra AI"
-            textSize = 27f
+            textSize = 22f
+            typeface = Typeface.DEFAULT_BOLD
             setTextColor(Color.WHITE)
-            setPadding(dp(4), dp(8), dp(4), dp(4))
-        }
-        root.addView(heading)
-
+        })
         status = TextView(this).apply {
-            text = "Offline AI: pehle model select karo"
-            textSize = 13f
-            setTextColor(Color.LTGRAY)
-            setPadding(dp(4), dp(4), dp(4), dp(10))
+            text = "Offline AI"
+            textSize = 11f
+            setTextColor(Color.rgb(160, 170, 190))
         }
-        root.addView(status)
+        brand.addView(status)
+        top.addView(brand, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        top.addView(textButton("+", 25) { newChat() }, LinearLayout.LayoutParams(dp(48), dp(48)))
+        content.addView(top)
 
-        val chooseModel = Button(this).apply {
-            text = "Choose Gemma .litertlm model"
+        modelButton = Button(this).apply {
+            text = "Choose Gemma 3 1B model"
+            isAllCaps = false
             setOnClickListener { chooseModelFile() }
         }
-        root.addView(chooseModel)
+        content.addView(modelButton, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+        ).apply { setMargins(dp(12), dp(2), dp(12), dp(6)) })
 
         scroll = ScrollView(this).apply {
             isFillViewport = true
-            setPadding(0, dp(8), 0, dp(8))
+            clipToPadding = false
+            setPadding(dp(12), dp(8), dp(12), dp(8))
         }
-
-        chat = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-        }
-
+        chat = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         scroll.addView(chat)
+        content.addView(scroll, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f
+        ))
 
-        root.addView(
-            scroll,
-            LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                0,
-                1f
-            )
-        )
-
-        addBubble(
-            "Serra AI",
-            "Namaste! Offline chat ke liye pehle Gemma .litertlm model file select karo."
-        )
-
-        val bottom = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
+        val composerWrap = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(10), dp(8), dp(10), dp(8))
+            setBackgroundColor(Color.rgb(18, 21, 31))
         }
-
+        val composer = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.BOTTOM
+        }
         input = EditText(this).apply {
             hint = "Message Serra AI..."
             setTextColor(Color.WHITE)
             setHintTextColor(Color.GRAY)
             textSize = 16f
             minLines = 1
-            maxLines = 4
-            setPadding(dp(12), dp(8), dp(12), dp(8))
-            setBackgroundColor(Color.rgb(28, 34, 49))
+            maxLines = 5
+            setPadding(dp(14), dp(10), dp(14), dp(10))
+            setBackgroundColor(Color.rgb(35, 40, 55))
         }
-
-        bottom.addView(
-            input,
-            LinearLayout.LayoutParams(
-                0,
-                ViewGroup.LayoutParams.WRAP_CONTENT,
-                1f
-            )
-        )
-
+        composer.addView(input, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
         sendButton = Button(this).apply {
             text = "Send"
+            isAllCaps = false
             isEnabled = false
             setOnClickListener { sendMessage() }
         }
+        composer.addView(sendButton, LinearLayout.LayoutParams(dp(78), dp(50)).apply {
+            leftMargin = dp(6)
+        })
+        composerWrap.addView(composer)
+        composerWrap.addView(TextView(this).apply {
+            text = "Gemma 3 1B • Offline on your device"
+            textSize = 10f
+            gravity = Gravity.CENTER
+            setTextColor(Color.rgb(125, 135, 155))
+            setPadding(0, dp(5), 0, 0)
+        })
+        content.addView(composerWrap)
+        frame.addView(content)
 
-        bottom.addView(sendButton)
-        root.addView(bottom)
+        drawer = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(14), dp(20), dp(10), dp(12))
+            setBackgroundColor(Color.rgb(22, 26, 38))
+            visibility = View.GONE
+            elevation = dp(12).toFloat()
+        }
+        drawer.addView(TextView(this).apply {
+            text = "Serra AI"
+            textSize = 23f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(Color.WHITE)
+            setPadding(dp(8), dp(8), dp(8), dp(16))
+        })
+        drawer.addView(textButton("＋  New chat", 16) { newChat(); drawer.visibility = View.GONE })
+        drawer.addView(textButton("Chats", 14) {}, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, dp(42)
+        ))
+        val drawerScroll = ScrollView(this)
+        drawerItems = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        drawerScroll.addView(drawerItems)
+        drawer.addView(drawerScroll, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f
+        ))
+        drawer.addView(textButton("⚙  Settings / Model", 15) {
+            chooseModelFile()
+            drawer.visibility = View.GONE
+        })
+        frame.addView(drawer, FrameLayout.LayoutParams(
+            (resources.displayMetrics.widthPixels * 0.78f).toInt(),
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            Gravity.START
+        ))
+        setContentView(frame)
+    }
 
-        setContentView(root)
+    private fun textButton(label: String, size: Int, action: () -> Unit): TextView =
+        TextView(this).apply {
+            text = label
+            textSize = size.toFloat()
+            gravity = Gravity.CENTER_VERTICAL
+            setTextColor(Color.WHITE)
+            setPadding(dp(10), dp(8), dp(10), dp(8))
+            setOnClickListener { action() }
+        }
 
-        val savedPath = getSharedPreferences(PREFS, MODE_PRIVATE)
-            .getString(MODEL_PATH, null)
+    private fun createSession(save: Boolean = true): ChatSession {
+        val s = ChatSession(UUID.randomUUID().toString(), "New chat")
+        sessions.add(0, s)
+        activeId = s.id
+        if (save) persistSessions()
+        return s
+    }
 
-        if (savedPath != null && File(savedPath).isFile) {
-            setStatus("Saved model mil gaya. Loading...")
-            worker.execute { loadModel(File(savedPath)) }
+    private fun activeSession(): ChatSession =
+        sessions.firstOrNull { it.id == activeId } ?: createSession()
+
+    private fun newChat() {
+        if (busy) {
+            setStatus("Pehle current reply complete hone do.")
+            return
+        }
+        try { conversation?.close() } catch (_: Exception) {}
+        conversation = null
+        createSession()
+        chat.removeAllViews()
+        addWelcomeIfEmpty()
+        refreshDrawer()
+        if (engine != null) worker.execute { createConversationForActive() }
+    }
+
+    private fun createConversationForActive() {
+        try {
+            val newConversation = engine?.createConversation(conversationConfig())
+            conversation = newConversation
+            mainHandler.post { setStatus(if (newConversation != null) "Gemma 3 1B ready • Offline CPU" else "Model load karo") }
+        } catch (e: Exception) {
+            setStatus("Chat start nahi hui: ${e.message}")
         }
     }
+
+    private fun conversationConfig() = ConversationConfig(
+        systemInstruction = Contents.of(
+            "You are Serra AI, a helpful personal offline assistant. " +
+            "Reply naturally in the user's language, especially simple Hinglish or Hindi. " +
+            "Be friendly, useful and clear. Give complete answers, not unfinished sentences."
+        ),
+        samplerConfig = SamplerConfig(topK = 40, topP = 0.95, temperature = 0.7)
+    )
 
     private fun chooseModelFile() {
         val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
             addCategory(Intent.CATEGORY_OPENABLE)
             type = "*/*"
         }
-
         startActivityForResult(intent, PICK_MODEL)
     }
 
-    @Deprecated("Deprecated by Android, retained for broad device compatibility")
-    override fun onActivityResult(
-        requestCode: Int,
-        resultCode: Int,
-        data: Intent?
-    ) {
+    @Deprecated("Kept for Android compatibility")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
-
         if (requestCode == PICK_MODEL && resultCode == RESULT_OK) {
             val uri = data?.data ?: return
-
             setStatus("Model copy ho raha hai...")
             sendButton.isEnabled = false
-
             worker.execute {
                 try {
                     val modelFile = File(filesDir, "gemma-model.litertlm")
-
                     contentResolver.openInputStream(uri).use { source ->
-                        requireNotNull(source) {
-                            "Selected file open nahi hui."
-                        }
-
-                        FileOutputStream(modelFile).use { target ->
-                            source.copyTo(target)
-                        }
+                        requireNotNull(source) { "Selected file open nahi hui." }
+                        FileOutputStream(modelFile).use { target -> source.copyTo(target) }
                     }
-
-                    require(modelFile.length() > 10_000_000L) {
-                        "Ye model file nahi lag rahi. .litertlm model select karo."
-                    }
-
+                    require(modelFile.length() > 10_000_000L) { "Valid .litertlm model select karo." }
                     getSharedPreferences(PREFS, MODE_PRIVATE).edit()
-                        .putString(MODEL_PATH, modelFile.absolutePath)
-                        .apply()
-
-                    loadModel(modelFile)
-
+                        .putString(MODEL_PATH, modelFile.absolutePath).apply()
+                    loadModel(modelFile, false)
                 } catch (e: Exception) {
-                    setStatus(
-                        "Model copy error: ${e.message ?: "unknown error"}"
-                    )
+                    setStatus("Model error: ${e.message}")
                 }
             }
         }
     }
 
-    private fun loadModel(file: File) {
+    private fun loadModel(file: File, restoreConversation: Boolean) {
         try {
-            mainHandler.post {
-                setStatus(
-                    "Gemma model load ho raha hai. Pehli baar thoda time lagega."
-                )
-            }
-
-            conversation?.close()
+            mainHandler.post { setStatus("Gemma model load ho raha hai...") }
+            try { conversation?.close() } catch (_: Exception) {}
+            try { engine?.close() } catch (_: Exception) {}
             conversation = null
-
-            engine?.close()
             engine = null
-
-            // Force CPU backend: this device reports no OpenCL runtime,
-            // and GPU inference fails even after model initialization.
             val newEngine = Engine(
                 EngineConfig(
                     modelPath = file.absolutePath,
                     backend = Backend.CPU(),
                     cacheDir = cacheDir.absolutePath
                 )
-            ).also {
-                it.initialize()
-            }
-
+            ).also { it.initialize() }
             engine = newEngine
+            val newConversation = newEngine.createConversation(conversationConfig())
+            conversation = newConversation
 
-            conversation = newEngine.createConversation(
-                ConversationConfig(
-                    systemInstruction = Contents.of(
-                        "You are Serra AI, a helpful personal offline assistant. " +
-                        "Reply naturally in the language used by the user, especially simple Hinglish. " +
-                        "Be clear, friendly, and concise."
-                    ),
-                    samplerConfig = SamplerConfig(
-                        topK = 40,
-                        topP = 0.95,
-                        temperature = 0.7
-                    )
-                )
-            )
-
+            // Rebuild model context from this chat's saved user turns after app restart.
+            if (restoreConversation) {
+                val history = activeSession().messages.filter { it.role == "user" }.map { it.text }
+                for (prompt in history) {
+                    runBlocking { newConversation.sendMessageAsync(prompt).collect { } }
+                }
+            }
             mainHandler.post {
                 setStatus("Gemma 3 1B ready • Offline CPU mode")
                 sendButton.isEnabled = true
-
-                addBubble(
-                    "Serra AI",
-                    "Gemma model ready hai! Ab offline chat kar sakte ho."
-                )
+                if (activeSession().messages.isEmpty()) addWelcomeIfEmpty()
             }
-
         } catch (e: Exception) {
-            mainHandler.post {
-                setStatus(
-                    "Model load nahi hua: ${e.message ?: "unknown error"}"
-                )
-                sendButton.isEnabled = false
-            }
+            setStatus("Model load nahi hua: ${e.message ?: "unknown error"}")
+            mainHandler.post { sendButton.isEnabled = false }
         }
     }
 
     private fun sendMessage() {
         val prompt = input.text.toString().trim()
-
-        if (prompt.isEmpty() || conversation == null) return
-
+        if (prompt.isEmpty() || busy) return
+        if (conversation == null) {
+            setStatus("Pehle Gemma 3 1B model select karo.")
+            return
+        }
         input.text.clear()
+        busy = true
         sendButton.isEnabled = false
-
-        addBubble("You", prompt)
-
-        val answerView = addBubble("Serra AI", "")
-
+        val session = activeSession()
+        if (session.messages.isEmpty()) session.title = prompt.take(32)
+        session.messages.add(ChatMessage("user", prompt))
+        val answer = ChatMessage("assistant", "")
+        session.messages.add(answer)
+        persistSessions()
+        renderChat()
+        val answerView = chat.getChildAt(chat.childCount - 1) as? TextView
         setStatus("Serra AI soch raha hai...")
-
         worker.execute {
             try {
-                val activeConversation = conversation
-                    ?: throw IllegalStateException("Pehle model load karo.")
-
+                val activeConversation = conversation ?: throw IllegalStateException("Model ready nahi hai.")
                 runBlocking {
                     activeConversation.sendMessageAsync(prompt).collect { part ->
-
-                        // FIX: LiteRT-LM Message uses toString()
                         val piece = part.toString()
-
                         if (piece.isNotEmpty()) {
+                            answer.text += piece
+                            persistSessions()
                             mainHandler.post {
-                                answerView.append(piece)
-
-                                scroll.post {
-                                    scroll.fullScroll(
-                                        ScrollView.FOCUS_DOWN
-                                    )
-                                }
+                                answerView?.text = answer.text
+                                scroll.post { scroll.fullScroll(ScrollView.FOCUS_DOWN) }
                             }
                         }
                     }
                 }
-
                 mainHandler.post {
-                    setStatus("Gemma 3 1B • Offline CPU mode")
+                    busy = false
                     sendButton.isEnabled = true
+                    setStatus("Gemma 3 1B ready • Offline CPU mode")
+                    persistSessions()
+                    refreshDrawer()
                 }
-
             } catch (e: Exception) {
                 mainHandler.post {
-                    answerView.append(
-                        "\n\nError: ${e.message ?: "response failed"}"
-                    )
-
-                    setStatus("Reply error")
+                    busy = false
                     sendButton.isEnabled = true
+                    answer.text = answer.text.ifBlank { "Sorry, reply generate nahi ho paya. Dobara try karo." }
+                    answerView?.text = answer.text
+                    setStatus("Reply error: ${e.message ?: "unknown error"}")
+                    persistSessions()
                 }
             }
         }
     }
 
-    private fun addBubble(
-        who: String,
-        message: String
-    ): TextView {
-
-        val view = TextView(this).apply {
-            text = if (message.isEmpty()) {
-                "$who: "
-            } else {
-                "$who: $message"
+    private fun addWelcomeIfEmpty() {
+        if (activeSession().messages.isEmpty()) {
+            val welcome = TextView(this).apply {
+                text = "Namaste! Main Serra AI hoon.\n\nMain tumhari offline assistant hoon. Kuch bhi poochho."
+                textSize = 17f
+                setTextColor(Color.rgb(220, 225, 238))
+                setPadding(dp(16), dp(18), dp(16), dp(18))
+                setBackgroundColor(Color.rgb(24, 29, 42))
             }
-
-            textSize = 16f
-
-            setTextColor(
-                if (who == "You") {
-                    Color.WHITE
-                } else {
-                    Color.rgb(220, 225, 238)
-                }
-            )
-
-            setPadding(dp(12), dp(12), dp(12), dp(12))
-
-            setBackgroundColor(
-                if (who == "You") {
-                    Color.rgb(37, 48, 68)
-                } else {
-                    Color.rgb(24, 29, 42)
-                }
-            )
+            chat.addView(welcome)
         }
+    }
 
-        chat.addView(
-            view,
-            LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply {
-                bottomMargin = dp(8)
+    private fun renderChat() {
+        chat.removeAllViews()
+        val s = activeSession()
+        if (s.messages.isEmpty()) addWelcomeIfEmpty()
+        s.messages.forEach { msg ->
+            val view = TextView(this).apply {
+                text = msg.text
+                textSize = 16f
+                setTextColor(if (msg.role == "user") Color.WHITE else Color.rgb(225, 230, 242))
+                setPadding(dp(15), dp(12), dp(15), dp(12))
+                setBackgroundColor(if (msg.role == "user") Color.rgb(37, 48, 68) else Color.rgb(24, 29, 42))
             }
-        )
-
-        scroll.post {
-            scroll.fullScroll(ScrollView.FOCUS_DOWN)
+            chat.addView(view, LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = dp(10) })
         }
+        scroll.post { scroll.fullScroll(ScrollView.FOCUS_DOWN) }
+    }
 
-        return view
+    private fun refreshDrawer() {
+        if (!::drawerItems.isInitialized) return
+        drawerItems.removeAllViews()
+        sessions.forEach { session ->
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setBackgroundColor(if (session.id == activeId) Color.rgb(43, 50, 68) else Color.TRANSPARENT)
+            }
+            val title = TextView(this).apply {
+                text = session.title
+                textSize = 14f
+                maxLines = 1
+                setTextColor(Color.WHITE)
+                setPadding(dp(10), dp(13), dp(4), dp(13))
+                setOnClickListener { switchSession(session.id) }
+            }
+            row.addView(title, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+            val del = TextView(this).apply {
+                text = "×"
+                textSize = 22f
+                setTextColor(Color.LTGRAY)
+                gravity = Gravity.CENTER
+                setPadding(dp(12), dp(8), dp(12), dp(8))
+                setOnClickListener { deleteSession(session.id) }
+            }
+            row.addView(del)
+            drawerItems.addView(row)
+        }
+    }
+
+    private fun switchSession(id: String) {
+        if (busy) {
+            setStatus("Current reply complete hone do.")
+            return
+        }
+        activeId = id
+        persistSessions()
+        renderChat()
+        refreshDrawer()
+        drawer.visibility = View.GONE
+        if (engine != null) {
+            worker.execute {
+                try {
+                    try { conversation?.close() } catch (_: Exception) {}
+                    val c = engine?.createConversation(conversationConfig())
+                    conversation = c
+                    val prompts = activeSession().messages.filter { it.role == "user" }.map { it.text }
+                    if (c != null) for (p in prompts) runBlocking { c.sendMessageAsync(p).collect { } }
+                } catch (e: Exception) { setStatus("Chat restore error: ${e.message}") }
+            }
+        }
+    }
+
+    private fun deleteSession(id: String) {
+        if (busy) return
+        sessions.removeAll { it.id == id }
+        if (sessions.isEmpty()) createSession(false)
+        if (activeId == id) {
+            activeId = sessions.first().id
+            if (engine != null) worker.execute { createConversationForActive() }
+            renderChat()
+        }
+        persistSessions()
+        refreshDrawer()
+    }
+
+    private fun loadSessions() {
+        val prefs = getSharedPreferences(PREFS, MODE_PRIVATE)
+        activeId = prefs.getString(ACTIVE_KEY, "") ?: ""
+        try {
+            val array = JSONArray(prefs.getString(CHATS_KEY, "[]") ?: "[]")
+            for (i in 0 until array.length()) {
+                val obj = array.getJSONObject(i)
+                val s = ChatSession(obj.optString("id"), obj.optString("title", "Chat"))
+                val msgs = obj.optJSONArray("messages") ?: JSONArray()
+                for (j in 0 until msgs.length()) {
+                    val m = msgs.getJSONObject(j)
+                    s.messages.add(ChatMessage(m.optString("role"), m.optString("text")))
+                }
+                sessions.add(s)
+            }
+        } catch (_: Exception) { sessions.clear() }
+    }
+
+    private fun persistSessions() {
+        try {
+            val array = JSONArray()
+            sessions.forEach { s ->
+                val obj = JSONObject().put("id", s.id).put("title", s.title)
+                val msgs = JSONArray()
+                s.messages.forEach { msgs.put(JSONObject().put("role", it.role).put("text", it.text)) }
+                obj.put("messages", msgs)
+                array.put(obj)
+            }
+            getSharedPreferences(PREFS, MODE_PRIVATE).edit()
+                .putString(CHATS_KEY, array.toString())
+                .putString(ACTIVE_KEY, activeId)
+                .apply()
+        } catch (_: Exception) {}
     }
 
     private fun setStatus(message: String) {
-        if (::status.isInitialized) {
-            mainHandler.post {
-                status.text = message
-            }
-        }
+        if (::status.isInitialized) mainHandler.post { status.text = message }
     }
 
     private fun dp(value: Int): Int =
         (value * resources.displayMetrics.density).toInt()
 
     override fun onDestroy() {
+        persistSessions()
         worker.execute {
-            try {
-                conversation?.close()
-            } catch (_: Exception) {
-            }
-
-            try {
-                engine?.close()
-            } catch (_: Exception) {
-            }
-
+            try { conversation?.close() } catch (_: Exception) {}
+            try { engine?.close() } catch (_: Exception) {}
             conversation = null
             engine = null
         }
-
         worker.shutdown()
         super.onDestroy()
     }
