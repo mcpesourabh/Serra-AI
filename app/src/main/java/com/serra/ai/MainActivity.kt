@@ -345,8 +345,12 @@ class MainActivity : Activity() {
                         FileOutputStream(modelFile).use { target -> source.copyTo(target) }
                     }
                     require(modelFile.length() > 10_000_000L) { "Valid .litertlm model select karo." }
+                    // Persist a crash marker before entering native LiteRT-LM initialization.
+                    // If native code crashes, next launch must stay in safe mode instead of auto-retrying.
                     getSharedPreferences(PREFS, MODE_PRIVATE).edit()
-                        .putString(MODEL_PATH, modelFile.absolutePath).apply()
+                        .putString(MODEL_PATH, modelFile.absolutePath)
+                        .putBoolean(MODEL_LOAD_PENDING, true)
+                        .commit()
                     loadModel(modelFile, false)
                 } catch (e: Exception) {
                     setStatus("Model error: ${e.message}")
