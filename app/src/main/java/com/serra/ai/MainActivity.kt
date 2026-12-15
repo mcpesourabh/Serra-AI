@@ -69,6 +69,7 @@ class MainActivity : Activity() {
         private const val MODEL_PATH = "model_path"
         private const val CHATS_KEY = "saved_chats_v2"
         private const val ACTIVE_KEY = "active_chat_id"
+        private const val MODEL_LOAD_PENDING = "model_load_pending"
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -89,9 +90,16 @@ class MainActivity : Activity() {
             imm.showSoftInput(input, InputMethodManager.SHOW_FORCED)
         }
 
-        val savedPath = getSharedPreferences(PREFS, MODE_PRIVATE)
-            .getString(MODEL_PATH, null)
-        if (savedPath != null && File(savedPath).isFile) {
+        val prefs = getSharedPreferences(PREFS, MODE_PRIVATE)
+        val savedPath = prefs.getString(MODEL_PATH, null)
+        val previousLoadCrashed = prefs.getBoolean(MODEL_LOAD_PENDING, false)
+        if (previousLoadCrashed) {
+            // A native crash cannot be caught by Kotlin. Stop automatic reload loops.
+            prefs.edit().putBoolean(MODEL_LOAD_PENDING, false).apply()
+            setStatus("Pichli baar model loading par crash hua. Safe mode: Choose Gemma 3 1B model se dobara try karo.")
+            addWelcomeIfEmpty()
+        } else if (savedPath != null && File(savedPath).isFile) {
+            prefs.edit().putBoolean(MODEL_LOAD_PENDING, true).commit()
             setStatus("Saved Gemma model mil gaya • Loading...")
             worker.execute { loadModel(File(savedPath), true) }
         } else {
@@ -372,12 +380,16 @@ class MainActivity : Activity() {
                     runBlocking { newConversation.sendMessageAsync(modelPrompt(prompt)).collect { } }
                 }
             }
+            getSharedPreferences(PREFS, MODE_PRIVATE).edit()
+                .putBoolean(MODEL_LOAD_PENDING, false).commit()
             mainHandler.post {
                 setStatus("Gemma 3 1B ready • Offline CPU mode")
                 sendButton.isEnabled = true
                 if (activeSession().messages.isEmpty()) addWelcomeIfEmpty()
             }
         } catch (e: Exception) {
+            getSharedPreferences(PREFS, MODE_PRIVATE).edit()
+                .putBoolean(MODEL_LOAD_PENDING, false).commit()
             setStatus("Model load nahi hua: ${e.message ?: "unknown error"}")
             mainHandler.post { sendButton.isEnabled = false }
         }
