@@ -1,1 +1,4 @@
-https://github.com/mcpesourabh/Serra-AI/edit/main/build.gradle.kts?utm_source=chatgpt.com
+plugins {
+    id("com.android.application") version "8.7.3" apply false
+    id("org.jetbrains.kotlin.android") version "2.3.20" apply false
+}
