@@ -10,6 +10,9 @@ import android.os.Looper
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
+import android.view.WindowManager
+import android.view.inputmethod.InputMethodManager
+import android.content.Context
 import android.widget.Button
 import android.widget.EditText
 import android.widget.FrameLayout
@@ -30,6 +33,8 @@ import org.json.JSONObject
 import java.io.File
 import java.io.FileOutputStream
 import java.util.UUID
+import java.time.LocalDate
+import java.time.format.DateTimeFormatter
 import java.util.concurrent.Executors
 
 class MainActivity : Activity() {
@@ -70,12 +75,18 @@ class MainActivity : Activity() {
         super.onCreate(savedInstanceState)
         window.statusBarColor = Color.rgb(13, 15, 22)
         window.navigationBarColor = Color.rgb(13, 15, 22)
+        window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
         loadSessions()
         if (sessions.isEmpty()) createSession(false)
         if (sessions.none { it.id == activeId }) activeId = sessions.first().id
         buildInterface()
         renderChat()
         refreshDrawer()
+        input.requestFocus()
+        input.post {
+            val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager
+            imm.showSoftInput(input, InputMethodManager.SHOW_IMPLICIT)
+        }
 
         val savedPath = getSharedPreferences(PREFS, MODE_PRIVATE)
             .getString(MODEL_PATH, null)
@@ -263,11 +274,15 @@ class MainActivity : Activity() {
 
     private fun conversationConfig() = ConversationConfig(
         systemInstruction = Contents.of(
-            "You are Serra AI, a helpful personal offline assistant. " +
-            "Reply naturally in the user's language, especially simple Hinglish or Hindi. " +
-            "Be friendly, useful and clear. Give complete answers, not unfinished sentences."
+            "You are Serra AI, a helpful offline assistant. " +
+            "Reply in the SAME language as the user's latest message. " +
+            "If the user writes Hindi in Roman letters, reply in simple Roman Hinglish. Do not switch to English unless asked. " +
+            "Answer the exact question first; never use generic filler when a direct answer is possible. " +
+            "Today's date is " + LocalDate.now().format(DateTimeFormatter.ofPattern("d MMMM uuuu")) + ". " +
+            "Use this date for questions about today; do not guess. " +
+            "Keep answers clear, relevant and complete. If unsure, say so honestly."
         ),
-        samplerConfig = SamplerConfig(topK = 40, topP = 0.95, temperature = 0.7)
+        samplerConfig = SamplerConfig(topK = 40, topP = 0.9, temperature = 0.3)
     )
 
     private fun chooseModelFile() {
