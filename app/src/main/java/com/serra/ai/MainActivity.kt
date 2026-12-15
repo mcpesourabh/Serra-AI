@@ -218,28 +218,16 @@ class MainActivity : Activity() {
             engine?.close()
             engine = null
 
-            val newEngine = try {
-                Engine(
-                    EngineConfig(
-                        modelPath = file.absolutePath,
-                        backend = Backend.GPU(),
-                        cacheDir = cacheDir.absolutePath
-                    )
-                ).also {
-                    it.initialize()
-                }
-
-            } catch (_: Exception) {
-                val cpuEngine = Engine(
-                    EngineConfig(
-                        modelPath = file.absolutePath,
-                        backend = Backend.CPU(),
-                        cacheDir = cacheDir.absolutePath
-                    )
+            // Force CPU backend: this device reports no OpenCL runtime,
+            // and GPU inference fails even after model initialization.
+            val newEngine = Engine(
+                EngineConfig(
+                    modelPath = file.absolutePath,
+                    backend = Backend.CPU(),
+                    cacheDir = cacheDir.absolutePath
                 )
-
-                cpuEngine.initialize()
-                cpuEngine
+            ).also {
+                it.initialize()
             }
 
             engine = newEngine
@@ -260,7 +248,7 @@ class MainActivity : Activity() {
             )
 
             mainHandler.post {
-                setStatus("Gemma 3 1B ready • Offline mode")
+                setStatus("Gemma 3 1B ready • Offline CPU mode")
                 sendButton.isEnabled = true
 
                 addBubble(
@@ -319,7 +307,7 @@ class MainActivity : Activity() {
                 }
 
                 mainHandler.post {
-                    setStatus("Gemma 3 1B • Offline mode")
+                    setStatus("Gemma 3 1B • Offline CPU mode")
                     sendButton.isEnabled = true
                 }
 
