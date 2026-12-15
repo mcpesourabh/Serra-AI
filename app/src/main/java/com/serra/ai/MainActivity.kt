@@ -46,6 +46,7 @@ class MainActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+
         window.statusBarColor = Color.rgb(13, 15, 22)
         window.navigationBarColor = Color.rgb(13, 15, 22)
 
@@ -81,10 +82,13 @@ class MainActivity : Activity() {
             isFillViewport = true
             setPadding(0, dp(8), 0, dp(8))
         }
+
         chat = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
         }
+
         scroll.addView(chat)
+
         root.addView(
             scroll,
             LinearLayout.LayoutParams(
@@ -114,9 +118,14 @@ class MainActivity : Activity() {
             setPadding(dp(12), dp(8), dp(12), dp(8))
             setBackgroundColor(Color.rgb(28, 34, 49))
         }
+
         bottom.addView(
             input,
-            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+            LinearLayout.LayoutParams(
+                0,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                1f
+            )
         )
 
         sendButton = Button(this).apply {
@@ -124,6 +133,7 @@ class MainActivity : Activity() {
             isEnabled = false
             setOnClickListener { sendMessage() }
         }
+
         bottom.addView(sendButton)
         root.addView(bottom)
 
@@ -143,23 +153,33 @@ class MainActivity : Activity() {
             addCategory(Intent.CATEGORY_OPENABLE)
             type = "*/*"
         }
+
         startActivityForResult(intent, PICK_MODEL)
     }
 
     @Deprecated("Deprecated by Android, retained for broad device compatibility")
-    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+    override fun onActivityResult(
+        requestCode: Int,
+        resultCode: Int,
+        data: Intent?
+    ) {
         super.onActivityResult(requestCode, resultCode, data)
 
         if (requestCode == PICK_MODEL && resultCode == RESULT_OK) {
             val uri = data?.data ?: return
+
             setStatus("Model copy ho raha hai...")
             sendButton.isEnabled = false
 
             worker.execute {
                 try {
                     val modelFile = File(filesDir, "gemma-model.litertlm")
+
                     contentResolver.openInputStream(uri).use { source ->
-                        requireNotNull(source) { "Selected file open nahi hui." }
+                        requireNotNull(source) {
+                            "Selected file open nahi hui."
+                        }
+
                         FileOutputStream(modelFile).use { target ->
                             source.copyTo(target)
                         }
@@ -174,8 +194,11 @@ class MainActivity : Activity() {
                         .apply()
 
                     loadModel(modelFile)
+
                 } catch (e: Exception) {
-                    setStatus("Model copy error: ${e.message ?: "unknown error"}")
+                    setStatus(
+                        "Model copy error: ${e.message ?: "unknown error"}"
+                    )
                 }
             }
         }
@@ -184,15 +207,17 @@ class MainActivity : Activity() {
     private fun loadModel(file: File) {
         try {
             mainHandler.post {
-                setStatus("Gemma model load ho raha hai. Pehli baar thoda time lagega.")
+                setStatus(
+                    "Gemma model load ho raha hai. Pehli baar thoda time lagega."
+                )
             }
 
             conversation?.close()
             conversation = null
+
             engine?.close()
             engine = null
 
-            // Try GPU first. If the phone/runtime does not support it, use CPU.
             val newEngine = try {
                 Engine(
                     EngineConfig(
@@ -200,7 +225,10 @@ class MainActivity : Activity() {
                         backend = Backend.GPU(),
                         cacheDir = cacheDir.absolutePath
                     )
-                ).also { it.initialize() }
+                ).also {
+                    it.initialize()
+                }
+
             } catch (_: Exception) {
                 val cpuEngine = Engine(
                     EngineConfig(
@@ -209,11 +237,13 @@ class MainActivity : Activity() {
                         cacheDir = cacheDir.absolutePath
                     )
                 )
+
                 cpuEngine.initialize()
                 cpuEngine
             }
 
             engine = newEngine
+
             conversation = newEngine.createConversation(
                 ConversationConfig(
                     systemInstruction = Contents.of(
@@ -232,11 +262,18 @@ class MainActivity : Activity() {
             mainHandler.post {
                 setStatus("Gemma 3 1B ready • Offline mode")
                 sendButton.isEnabled = true
-                addBubble("Serra AI", "Gemma model ready hai! Ab offline chat kar sakte ho.")
+
+                addBubble(
+                    "Serra AI",
+                    "Gemma model ready hai! Ab offline chat kar sakte ho."
+                )
             }
+
         } catch (e: Exception) {
             mainHandler.post {
-                setStatus("Model load nahi hua: ${e.message ?: "unknown error"}")
+                setStatus(
+                    "Model load nahi hua: ${e.message ?: "unknown error"}"
+                )
                 sendButton.isEnabled = false
             }
         }
@@ -244,12 +281,16 @@ class MainActivity : Activity() {
 
     private fun sendMessage() {
         val prompt = input.text.toString().trim()
+
         if (prompt.isEmpty() || conversation == null) return
 
         input.text.clear()
         sendButton.isEnabled = false
+
         addBubble("You", prompt)
+
         val answerView = addBubble("Serra AI", "")
+
         setStatus("Serra AI soch raha hai...")
 
         worker.execute {
@@ -259,12 +300,18 @@ class MainActivity : Activity() {
 
                 runBlocking {
                     activeConversation.sendMessageAsync(prompt).collect { part ->
-                        val piece = part.text
+
+                        // FIX: LiteRT-LM Message uses toString()
+                        val piece = part.toString()
+
                         if (piece.isNotEmpty()) {
                             mainHandler.post {
                                 answerView.append(piece)
+
                                 scroll.post {
-                                    scroll.fullScroll(ScrollView.FOCUS_DOWN)
+                                    scroll.fullScroll(
+                                        ScrollView.FOCUS_DOWN
+                                    )
                                 }
                             }
                         }
@@ -275,9 +322,13 @@ class MainActivity : Activity() {
                     setStatus("Gemma 3 1B • Offline mode")
                     sendButton.isEnabled = true
                 }
+
             } catch (e: Exception) {
                 mainHandler.post {
-                    answerView.append("\n\nError: ${e.message ?: "response failed"}")
+                    answerView.append(
+                        "\n\nError: ${e.message ?: "response failed"}"
+                    )
+
                     setStatus("Reply error")
                     sendButton.isEnabled = true
                 }
@@ -285,14 +336,36 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun addBubble(who: String, message: String): TextView {
+    private fun addBubble(
+        who: String,
+        message: String
+    ): TextView {
+
         val view = TextView(this).apply {
-            text = if (message.isEmpty()) "$who: " else "$who: $message"
+            text = if (message.isEmpty()) {
+                "$who: "
+            } else {
+                "$who: $message"
+            }
+
             textSize = 16f
-            setTextColor(if (who == "You") Color.WHITE else Color.rgb(220, 225, 238))
+
+            setTextColor(
+                if (who == "You") {
+                    Color.WHITE
+                } else {
+                    Color.rgb(220, 225, 238)
+                }
+            )
+
             setPadding(dp(12), dp(12), dp(12), dp(12))
+
             setBackgroundColor(
-                if (who == "You") Color.rgb(37, 48, 68) else Color.rgb(24, 29, 42)
+                if (who == "You") {
+                    Color.rgb(37, 48, 68)
+                } else {
+                    Color.rgb(24, 29, 42)
+                }
             )
         }
 
@@ -305,13 +378,19 @@ class MainActivity : Activity() {
                 bottomMargin = dp(8)
             }
         )
-        scroll.post { scroll.fullScroll(ScrollView.FOCUS_DOWN) }
+
+        scroll.post {
+            scroll.fullScroll(ScrollView.FOCUS_DOWN)
+        }
+
         return view
     }
 
     private fun setStatus(message: String) {
         if (::status.isInitialized) {
-            mainHandler.post { status.text = message }
+            mainHandler.post {
+                status.text = message
+            }
         }
     }
 
@@ -320,11 +399,20 @@ class MainActivity : Activity() {
 
     override fun onDestroy() {
         worker.execute {
-            try { conversation?.close() } catch (_: Exception) {}
-            try { engine?.close() } catch (_: Exception) {}
+            try {
+                conversation?.close()
+            } catch (_: Exception) {
+            }
+
+            try {
+                engine?.close()
+            } catch (_: Exception) {
+            }
+
             conversation = null
             engine = null
         }
+
         worker.shutdown()
         super.onDestroy()
     }
