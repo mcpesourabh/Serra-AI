@@ -4,6 +4,7 @@ import android.app.Activity
 import android.content.Intent
 import android.graphics.Color
 import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -17,6 +18,7 @@ import android.widget.Button
 import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.LinearLayout
+import android.widget.ImageView
 import android.widget.ScrollView
 import android.widget.TextView
 import com.google.ai.edge.litertlm.Backend
@@ -113,6 +115,19 @@ class MainActivity : Activity() {
         }
         val menu = textButton("☰", 25) { drawer.visibility = if (drawer.visibility == View.VISIBLE) View.GONE else View.VISIBLE }
         top.addView(menu, LinearLayout.LayoutParams(dp(48), dp(48)))
+        val avatar = ImageView(this).apply {
+            setImageResource(R.drawable.serra_avatar)
+            scaleType = ImageView.ScaleType.CENTER_CROP
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(Color.rgb(35, 40, 55))
+            }
+            clipToOutline = true
+            contentDescription = "Serra AI profile picture"
+        }
+        top.addView(avatar, LinearLayout.LayoutParams(dp(42), dp(42)).apply {
+            rightMargin = dp(10)
+        })
         val brand = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         brand.addView(TextView(this).apply {
             text = "Serra AI"
