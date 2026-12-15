@@ -76,29 +76,30 @@ class MainActivity : Activity() {
         super.onCreate(savedInstanceState)
         window.statusBarColor = Color.rgb(13, 15, 22)
         window.navigationBarColor = Color.rgb(13, 15, 22)
-        window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE or WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE)
+        window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
         loadSessions()
         if (sessions.isEmpty()) createSession(false)
         if (sessions.none { it.id == activeId }) activeId = sessions.first().id
         buildInterface()
         renderChat()
         refreshDrawer()
-        input.requestFocus()
-        window.decorView.post {
-            input.requestFocus()
-            val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager
-            imm.showSoftInput(input, InputMethodManager.SHOW_FORCED)
-        }
+        // Do not force-open the keyboard during native model initialization.
+        // On memory-constrained devices this can add pressure while LiteRT-LM loads.
 
         val prefs = getSharedPreferences(PREFS, MODE_PRIVATE)
         val savedPath = prefs.getString(MODEL_PATH, null)
         val previousLoadCrashed = prefs.getBoolean(MODEL_LOAD_PENDING, false)
         if (previousLoadCrashed) {
-            // A native crash cannot be caught by Kotlin. Stop automatic reload loops.
-            prefs.edit().putBoolean(MODEL_LOAD_PENDING, false).apply()
-            setStatus("Pichli baar model loading par crash hua. Safe mode: Choose Gemma 3 1B model se dobara try karo.")
+            // A native crash cannot be caught by Kotlin. Keep the saved model path and
+            // stop automatic reload loops; the user can deliberately select/retry it.
+            prefs.edit().putBoolean(MODEL_LOAD_PENDING, false).commit()
+            modelButton.text = "Choose / Retry Gemma 3 1B model"
+            setStatus(if (savedPath != null && File(savedPath).isFile)
+                "Previous model load stopped safely • Your model file is still saved. Tap Choose / Retry to try again."
+                else "Previous model load stopped safely • Choose Gemma 3 1B model.")
             addWelcomeIfEmpty()
         } else if (savedPath != null && File(savedPath).isFile) {
+            modelButton.text = "Gemma model saved • Loading..."
             prefs.edit().putBoolean(MODEL_LOAD_PENDING, true).commit()
             setStatus("Saved Gemma model mil gaya • Loading...")
             worker.execute { loadModel(File(savedPath), true) }
@@ -279,17 +280,28 @@ class MainActivity : Activity() {
         chat.removeAllViews()
         addWelcomeIfEmpty()
         refreshDrawer()
-        // All LiteRT conversation operations stay on the single model worker.
-        worker.execute {
-            try { conversation?.close() } catch (_: Exception) {}
+        // Never create/close a LiteRT conversation from the UI thread.
+        // If the model is not ready yet, keep the new chat empty; loading will
+        // finish independently and the next message can use a fresh session.
+        if (engine == null) {
             conversation = null
+            setStatus("New chat ready • Gemma model load/select karo.")
+            return
+        }
+        worker.execute {
+            var fresh: Conversation? = null
             try {
-                val c = engine?.createConversation(conversationConfig())
-                conversation = c
-                mainHandler.post {
-                    if (activeId == newSession.id) setStatus(if (c != null) "Gemma 3 1B ready • Offline CPU" else "Model load karo")
+                try { conversation?.close() } catch (_: Exception) {}
+                conversation = null
+                fresh = engine?.createConversation(conversationConfig())
+                if (activeId == newSession.id) {
+                    conversation = fresh
+                    mainHandler.post { setStatus(if (fresh != null) "Gemma 3 1B ready • Offline CPU" else "Model load karo") }
+                } else {
+                    try { fresh?.close() } catch (_: Exception) {}
                 }
             } catch (e: Exception) {
+                try { fresh?.close() } catch (_: Exception) {}
                 mainHandler.post { setStatus("New chat start nahi hui: " + (e.message ?: "error")) }
             }
         }
@@ -340,11 +352,20 @@ class MainActivity : Activity() {
             worker.execute {
                 try {
                     val modelFile = File(filesDir, "gemma-model.litertlm")
-                    contentResolver.openInputStream(uri).use { source ->
-                        requireNotNull(source) { "Selected file open nahi hui." }
-                        FileOutputStream(modelFile).use { target -> source.copyTo(target) }
+                    val tempFile = File(filesDir, "gemma-model.importing")
+                    try {
+                        contentResolver.openInputStream(uri).use { source ->
+                            requireNotNull(source) { "Selected file open nahi hui." }
+                            FileOutputStream(tempFile).use { target -> source.copyTo(target) }
+                        }
+                        require(tempFile.length() > 10_000_000L) { "Valid .litertlm model select karo." }
+                        // Replace the old model only after the new copy is complete.
+                        if (modelFile.exists() && !modelFile.delete()) throw IllegalStateException("Purani model file replace nahi hui.")
+                        if (!tempFile.renameTo(modelFile)) throw IllegalStateException("Model file save nahi ho paayi.")
+                    } finally {
+                        if (tempFile.exists()) tempFile.delete()
                     }
-                    require(modelFile.length() > 10_000_000L) { "Valid .litertlm model select karo." }
+                    modelButton.text = "Gemma model copied • Loading..."
                     // Persist a crash marker before entering native LiteRT-LM initialization.
                     // If native code crashes, next launch must stay in safe mode instead of auto-retrying.
                     getSharedPreferences(PREFS, MODE_PRIVATE).edit()
