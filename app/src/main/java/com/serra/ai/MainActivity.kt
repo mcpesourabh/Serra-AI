@@ -33,8 +33,6 @@ import org.json.JSONObject
 import java.io.File
 import java.io.FileOutputStream
 import java.util.UUID
-import java.time.LocalDate
-import java.time.format.DateTimeFormatter
 import java.util.concurrent.Executors
 
 class MainActivity : Activity() {
@@ -75,7 +73,7 @@ class MainActivity : Activity() {
         super.onCreate(savedInstanceState)
         window.statusBarColor = Color.rgb(13, 15, 22)
         window.navigationBarColor = Color.rgb(13, 15, 22)
-        window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
+        window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE or WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE)
         loadSessions()
         if (sessions.isEmpty()) createSession(false)
         if (sessions.none { it.id == activeId }) activeId = sessions.first().id
@@ -83,9 +81,10 @@ class MainActivity : Activity() {
         renderChat()
         refreshDrawer()
         input.requestFocus()
-        input.post {
+        window.decorView.post {
+            input.requestFocus()
             val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager
-            imm.showSoftInput(input, InputMethodManager.SHOW_IMPLICIT)
+            imm.showSoftInput(input, InputMethodManager.SHOW_FORCED)
         }
 
         val savedPath = getSharedPreferences(PREFS, MODE_PRIVATE)
@@ -253,13 +252,24 @@ class MainActivity : Activity() {
             setStatus("Pehle current reply complete hone do.")
             return
         }
-        try { conversation?.close() } catch (_: Exception) {}
-        conversation = null
-        createSession()
+        val newSession = createSession()
         chat.removeAllViews()
         addWelcomeIfEmpty()
         refreshDrawer()
-        if (engine != null) worker.execute { createConversationForActive() }
+        // All LiteRT conversation operations stay on the single model worker.
+        worker.execute {
+            try { conversation?.close() } catch (_: Exception) {}
+            conversation = null
+            try {
+                val c = engine?.createConversation(conversationConfig())
+                conversation = c
+                mainHandler.post {
+                    if (activeId == newSession.id) setStatus(if (c != null) "Gemma 3 1B ready • Offline CPU" else "Model load karo")
+                }
+            } catch (e: Exception) {
+                mainHandler.post { setStatus("New chat start nahi hui: " + (e.message ?: "error")) }
+            }
+        }
     }
 
     private fun createConversationForActive() {
@@ -272,15 +282,19 @@ class MainActivity : Activity() {
         }
     }
 
+    private fun modelPrompt(text: String): String =
+        "IMPORTANT RESPONSE LANGUAGE: Reply in simple Roman Hinglish (Hindi written using English letters). " +
+        "Do not answer in English unless the user explicitly asks for English. Answer the exact question directly. " +
+        "USER MESSAGE: " + text
+
     private fun conversationConfig() = ConversationConfig(
         systemInstruction = Contents.of(
             "You are Serra AI, a helpful offline assistant. " +
             "Reply in the SAME language as the user's latest message. " +
             "If the user writes Hindi in Roman letters, reply in simple Roman Hinglish. Do not switch to English unless asked. " +
             "Answer the exact question first; never use generic filler when a direct answer is possible. " +
-            "Today's date is " + LocalDate.now().format(DateTimeFormatter.ofPattern("d MMMM uuuu")) + ". " +
-            "Use this date for questions about today; do not guess. " +
-            "Keep answers clear, relevant and complete. If unsure, say so honestly."
+            "Do not mention the date unless the user asks for it. " +
+            "Keep answers short, clear, relevant and complete. If unsure, say so honestly."
         ),
         samplerConfig = SamplerConfig(topK = 40, topP = 0.9, temperature = 0.3)
     )
@@ -340,7 +354,7 @@ class MainActivity : Activity() {
             if (restoreConversation) {
                 val history = activeSession().messages.filter { it.role == "user" }.map { it.text }
                 for (prompt in history) {
-                    runBlocking { newConversation.sendMessageAsync(prompt).collect { } }
+                    runBlocking { newConversation.sendMessageAsync(modelPrompt(prompt)).collect { } }
                 }
             }
             mainHandler.post {
@@ -377,7 +391,7 @@ class MainActivity : Activity() {
             try {
                 val activeConversation = conversation ?: throw IllegalStateException("Model ready nahi hai.")
                 runBlocking {
-                    activeConversation.sendMessageAsync(prompt).collect { part ->
+                    activeConversation.sendMessageAsync(modelPrompt(prompt)).collect { part ->
                         val piece = part.toString()
                         if (piece.isNotEmpty()) {
                             answer.text += piece
@@ -489,7 +503,7 @@ class MainActivity : Activity() {
                     val c = engine?.createConversation(conversationConfig())
                     conversation = c
                     val prompts = activeSession().messages.filter { it.role == "user" }.map { it.text }
-                    if (c != null) for (p in prompts) runBlocking { c.sendMessageAsync(p).collect { } }
+                    if (c != null) for (p in prompts) runBlocking { c.sendMessageAsync(modelPrompt(p)).collect { } }
                 } catch (e: Exception) { setStatus("Chat restore error: ${e.message}") }
             }
         }
